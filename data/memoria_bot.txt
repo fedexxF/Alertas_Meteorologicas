@@ -900,3 +900,4 @@ VARELA_NO_CAP_20261130092907_Viento_Patagonia_alertas_alertas_11.xml
 SAT_UPDATE_fbc1d8676f03d02f8c40a2a2d7f446fd
 ACP_NO_2026_11_30_1138_cap_es.xml
 ACP_NO_2026_11_30_1418_cap_es.xml
+urn:oid:SHN2026.11.30.12.00.00
