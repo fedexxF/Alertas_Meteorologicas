@@ -823,3 +823,4 @@ VARELA_NO_CAP_20261201211057_Viento_Llanura_alertas_alertas_60.xml
 SAT_UPDATE_a46819e40cca6d0f47e135e9d42c7f37
 ACP_NO_2026_12_01_2230_cap_es.xml
 ACP_NO_2026_12_01_2304_cap_es.xml
+ACP_NO_2026_12_01_2306_cap_es.xml
