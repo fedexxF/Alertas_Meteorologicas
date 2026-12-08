@@ -44,8 +44,9 @@ AREA_INTERES = PUNTO_INTERES.buffer(0.054)  # Equivalente exacto a 6 km de radio
 
 ARCHIVO_MEMORIA = "data/memoria_bot.txt"
 
-# Sesión HTTP con cabecera de navegador estándar
+# Sesión HTTP con cabecera de navegador estándar y SSL tolerante para SMN
 sesion = requests.Session()
+sesion.verify = False
 sesion.headers.update({
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept-Language": "es-AR,es;q=0.9,en;q=0.8"
@@ -115,7 +116,9 @@ def obtener_link(item_xml):
 def enviar_mensaje(mensaje, tipo="alerta"):
     token = TOKEN_ALERTAS if tipo == "alerta" else TOKEN_RADAR
     chat_id = CHAT_ID_ALERTAS if tipo == "alerta" else CHAT_ID_RADAR
-    if not token or not chat_id: return
+    if not token or not chat_id:
+        print(f"⚠️ Faltan credenciales de Telegram para tipo='{tipo}'")
+        return
     
     try:
         url = f"https://api.telegram.org/bot{token}/sendMessage"
@@ -129,7 +132,8 @@ def enviar_mensaje(mensaje, tipo="alerta"):
 def enviar_foto(caption, photo_url=None, img_bytes=None, tipo="alerta"):
     token = TOKEN_ALERTAS if tipo == "alerta" else TOKEN_RADAR
     chat_id = CHAT_ID_ALERTAS if tipo == "alerta" else CHAT_ID_RADAR
-    if not token or not chat_id: return
+    if not token or not chat_id:
+        return
     
     try:
         url = f"https://api.telegram.org/bot{token}/sendPhoto"
@@ -315,15 +319,31 @@ def dibujar_zonas_radar(img_base, centro_x, centro_y, anillo_25, anillo_60, anil
     return salida.getvalue()
 
 def intercepta_varela(xml_raw):
+    # 1. Revisar polígonos CAP (lat,lon -> Point(lon, lat))
     poly_matches = re.findall(r'<[^>]*polygon[^>]*>(.*?)</[^>]*polygon>', xml_raw, re.I | re.DOTALL)
     for poly_str in poly_matches:
         valores = limpiar_cdata(poly_str).replace(',', ' ').split()
         coords = []
         for j in range(0, len(valores)-1, 2):
-            try: coords.append((float(valores[j+1]), float(valores[j])))
-            except ValueError: pass
+            try:
+                coords.append((float(valores[j+1]), float(valores[j])))
+            except ValueError:
+                pass
         if len(coords) >= 3 and Polygon(coords).intersects(AREA_INTERES):
             return True
+
+    # 2. Revisar círculos CAP (<circle>lat,lon radio_km</circle>)
+    circle_matches = re.findall(r'<[^>]*circle[^>]*>(.*?)</[^>]*circle>', xml_raw, re.I | re.DOTALL)
+    for c_str in circle_matches:
+        partes = limpiar_cdata(c_str).replace(',', ' ').split()
+        if len(partes) >= 3:
+            try:
+                lat_c, lon_c, radio_km = float(partes[0]), float(partes[1]), float(partes[2])
+                if Point(lon_c, lat_c).buffer(radio_km / 111.32).intersects(AREA_INTERES):
+                    return True
+            except ValueError:
+                pass
+
     return NOMBRE_LOCALIDAD.lower() in xml_raw.lower()
 
 def procesar_radar(memoria, url_imagen_radar, img_bytes):
@@ -414,11 +434,14 @@ def procesar_radar(memoria, url_imagen_radar, img_bytes):
 def procesar_cap(memoria, url_radar, img_bytes):
     try:
         headers_anticache = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
-        res = sesion.get(URL_ALERTAS, headers=headers_anticache, timeout=10)
+        res = sesion.get(URL_ALERTAS, headers=headers_anticache, timeout=15)
         
-        if res.status_code != 200: return
+        if res.status_code != 200:
+            print(f"⚠️ Feed CAP devolvió status {res.status_code}")
+            return
         
         items = re.findall(r'<item>(.*?)</item>', res.text, re.DOTALL | re.I)
+        print(f"Items encontrados en feed CAP: {len(items)}")
         links_validos = [obtener_link(i).split('/')[-1] for i in items if obtener_link(i)]
             
         id_update = f"SAT_UPDATE_{hashlib.md5(''.join(sorted(links_validos)).encode()).hexdigest()}"
@@ -427,23 +450,30 @@ def procesar_cap(memoria, url_radar, img_bytes):
         
         for item in items:
             url_xml = obtener_link(item)
-            if not url_xml: continue
-            id_xml = url_xml.split('/')[-1]
-            
-            if f"VARELA_SI_{id_xml}" in memoria or id_xml in memoria:
-                hay_alerta = True
+            if not url_xml:
                 continue
-            if f"VARELA_NO_{id_xml}" in memoria: continue
+            id_xml = url_xml.split('/')[-1]
             
             try:
                 xml_raw = sesion.get(url_xml, headers=headers_anticache, timeout=15).text
                 xml_raw = re.sub(r'<(/?)[a-zA-Z0-9_]+:([a-zA-Z0-9_]+)', r'<\1\2', xml_raw)
-            except Exception:
+            except Exception as e_xml:
+                print(f"⚠️ No se pudo descargar {id_xml}: {e_xml}")
+                continue
+
+            sent_match = re.search(r'<sent[^>]*>(.*?)</sent>', xml_raw, re.I)
+            sent_tag = limpiar_cdata(sent_match.group(1)) if sent_match else ""
+            clave_alerta = f"{id_xml}_{sent_tag}"
+
+            if f"VARELA_SI_{clave_alerta}" in memoria or f"VARELA_SI_{id_xml}" in memoria or id_xml in memoria:
+                hay_alerta = True
+                continue
+            if f"VARELA_NO_{clave_alerta}" in memoria:
                 continue
             
             if intercepta_varela(xml_raw):
                 hay_alerta = True
-                guardar_memoria(f"VARELA_SI_{id_xml}", memoria)
+                guardar_memoria(f"VARELA_SI_{clave_alerta}", memoria)
                 
                 info = re.search(r'<info[^>]*>(.*?)</info>', xml_raw, re.DOTALL | re.I)
                 info_txt = info.group(1) if info else xml_raw
@@ -452,7 +482,7 @@ def procesar_cap(memoria, url_radar, img_bytes):
                 desc = limpiar_cdata((re.search(r'<description[^>]*>(.*?)</description>', info_txt, re.I) or type('obj', (object,), {'group': lambda x: ""})).group(1))
                 sev = limpiar_cdata((re.search(r'<severity[^>]*>(.*?)</severity>', info_txt, re.I) or type('obj', (object,), {'group': lambda x: ""})).group(1)).lower()
                 
-                dt_emis = parsear_fecha((re.search(r'<sent[^>]*>(.*?)</sent>', xml_raw, re.I) or type('obj', (object,), {'group': lambda x: None})).group(1))
+                dt_emis = parsear_fecha(sent_tag)
                 dt_ini = parsear_fecha((re.search(r'<onset[^>]*>(.*?)</onset>', info_txt, re.I) or re.search(r'<effective[^>]*>(.*?)</effective>', info_txt, re.I) or type('obj', (object,), {'group': lambda x: None})).group(1), sumar_minuto=True)
                 dt_fin = parsear_fecha((re.search(r'<expires[^>]*>(.*?)</expires>', info_txt, re.I) or type('obj', (object,), {'group': lambda x: None})).group(1))
                 
@@ -470,7 +500,7 @@ def procesar_cap(memoria, url_radar, img_bytes):
                 if img_bytes or url_radar:
                     enviar_foto("📡 Radar del momento", photo_url=url_radar, img_bytes=img_bytes, tipo="alerta")
             else:
-                guardar_memoria(f"VARELA_NO_{id_xml}", memoria)
+                guardar_memoria(f"VARELA_NO_{clave_alerta}", memoria)
 
         if es_nuevo_boletin:
             if not hay_alerta:
