@@ -6,6 +6,7 @@ import hashlib
 import urllib3
 import requests
 import numpy as np
+from curl_cffi import requests as cffi_requests
 from PIL import Image, ImageDraw
 from datetime import datetime, timedelta
 from shapely.geometry import Point, Polygon
@@ -31,8 +32,28 @@ GIST_ID = os.environ.get('GIST_ID')
 GH_TOKEN = os.environ.get('GH_TOKEN')
 
 URL_ACP = 'https://ssl.smn.gob.ar/feeds/CAP/avisocortoplazo/rss_acpCAP.xml'
-URL_ALERTAS = 'https://ssl.smn.gob.ar/feeds/CAP/rss_alertaCAP_nuevo_2026.xml'
+URL_SMN_AREA_HTML = 'https://www.smn.gob.ar/alertas_area?loc=766'
+URL_SMN_AREA_API = 'https://ws1.smn.gob.ar/v1/warning/alert/area/766'
 URL_SHN_XML = 'https://www.hidro.gob.ar/cap/CapRP_xml.asp'
+
+EVENTOS_SMN = {
+    37: "LLUVIA",
+    39: "VIENTO",
+    40: "NEVADAS",
+    41: "TORMENTA",
+    42: "VIENTO ZONDA",
+    45: "TEMPERATURAS EXTREMAS: CALOR",
+    46: "TEMPERATURAS EXTREMAS: FRÍO",
+    47: "GRANIZO",
+    54: "NIEBLA",
+}
+
+TURNOS_SMN = {
+    "early_morning": "Madrugada",
+    "morning": "Mañana",
+    "afternoon": "Tarde",
+    "night": "Noche",
+}
 
 # Fuentes alternativas de Radar Ezeiza (RMA2) sin bloqueo de Cloudflare
 URL_RADAR_CLIMASUR = "https://www.climasurgba.com.ar/radar/ezeiza"
@@ -44,9 +65,8 @@ AREA_INTERES = PUNTO_INTERES.buffer(0.054)  # Equivalente exacto a 6 km de radio
 
 ARCHIVO_MEMORIA = "data/memoria_bot.txt"
 
-# Sesión HTTP con cabecera de navegador estándar y SSL tolerante para SMN
+# Sesión HTTP con cabecera de navegador estándar
 sesion = requests.Session()
-sesion.verify = False
 sesion.headers.update({
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept-Language": "es-AR,es;q=0.9,en;q=0.8"
@@ -106,6 +126,14 @@ def parsear_fecha(fecha_iso, sumar_minuto=False):
     except:
         return "N/A", "XX:XX"
 
+def formatear_fecha_solo_dia(fecha_str):
+    try:
+        dt = datetime.strptime(fecha_str[:10], "%Y-%m-%d")
+        dias = ["LUN", "MAR", "MIE", "JUE", "VIE", "SAB", "DOM"]
+        return f"{dias[dt.weekday()]} {dt.strftime('%d/%m')}"
+    except Exception:
+        return fecha_str
+
 def obtener_link(item_xml):
     match = re.search(r'<link[^>]*href=["\'](.*?)["\']', item_xml, re.I) or re.search(r'<link>\s*(.*?)\s*</link>', item_xml, re.I | re.DOTALL)
     return match.group(1).strip() if match else None
@@ -132,8 +160,7 @@ def enviar_mensaje(mensaje, tipo="alerta"):
 def enviar_foto(caption, photo_url=None, img_bytes=None, tipo="alerta"):
     token = TOKEN_ALERTAS if tipo == "alerta" else TOKEN_RADAR
     chat_id = CHAT_ID_ALERTAS if tipo == "alerta" else CHAT_ID_RADAR
-    if not token or not chat_id:
-        return
+    if not token or not chat_id: return
     
     try:
         url = f"https://api.telegram.org/bot{token}/sendPhoto"
@@ -319,31 +346,15 @@ def dibujar_zonas_radar(img_base, centro_x, centro_y, anillo_25, anillo_60, anil
     return salida.getvalue()
 
 def intercepta_varela(xml_raw):
-    # 1. Revisar polígonos CAP (lat,lon -> Point(lon, lat))
     poly_matches = re.findall(r'<[^>]*polygon[^>]*>(.*?)</[^>]*polygon>', xml_raw, re.I | re.DOTALL)
     for poly_str in poly_matches:
         valores = limpiar_cdata(poly_str).replace(',', ' ').split()
         coords = []
         for j in range(0, len(valores)-1, 2):
-            try:
-                coords.append((float(valores[j+1]), float(valores[j])))
-            except ValueError:
-                pass
+            try: coords.append((float(valores[j+1]), float(valores[j])))
+            except ValueError: pass
         if len(coords) >= 3 and Polygon(coords).intersects(AREA_INTERES):
             return True
-
-    # 2. Revisar círculos CAP (<circle>lat,lon radio_km</circle>)
-    circle_matches = re.findall(r'<[^>]*circle[^>]*>(.*?)</[^>]*circle>', xml_raw, re.I | re.DOTALL)
-    for c_str in circle_matches:
-        partes = limpiar_cdata(c_str).replace(',', ' ').split()
-        if len(partes) >= 3:
-            try:
-                lat_c, lon_c, radio_km = float(partes[0]), float(partes[1]), float(partes[2])
-                if Point(lon_c, lat_c).buffer(radio_km / 111.32).intersects(AREA_INTERES):
-                    return True
-            except ValueError:
-                pass
-
     return NOMBRE_LOCALIDAD.lower() in xml_raw.lower()
 
 def procesar_radar(memoria, url_imagen_radar, img_bytes):
@@ -433,80 +444,105 @@ def procesar_radar(memoria, url_imagen_radar, img_bytes):
 
 def procesar_cap(memoria, url_radar, img_bytes):
     try:
-        headers_anticache = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
-        res = sesion.get(URL_ALERTAS, headers=headers_anticache, timeout=15)
-        
-        if res.status_code != 200:
-            print(f"⚠️ Feed CAP devolvió status {res.status_code}")
+        s_smn = cffi_requests.Session(impersonate="chrome")
+        html_area = s_smn.get(URL_SMN_AREA_HTML, timeout=20).text
+        m_tok = re.search(r'eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+', html_area)
+        if not m_tok:
+            print("⚠️ No se pudo extraer token JWT desde SMN.")
             return
-        
-        items = re.findall(r'<item>(.*?)</item>', res.text, re.DOTALL | re.I)
-        print(f"Items encontrados en feed CAP: {len(items)}")
-        links_validos = [obtener_link(i).split('/')[-1] for i in items if obtener_link(i)]
-            
-        id_update = f"SAT_UPDATE_{hashlib.md5(''.join(sorted(links_validos)).encode()).hexdigest()}"
-        es_nuevo_boletin = id_update not in memoria
+
+        token_jwt = m_tok.group(0)
+        res = s_smn.get(
+            URL_SMN_AREA_API,
+            headers={
+                "Origin": "https://www.smn.gob.ar",
+                "Referer": "https://www.smn.gob.ar/",
+                "Authorization": f"JWT {token_jwt}",
+            },
+            timeout=15,
+        )
+        if res.status_code != 200:
+            print(f"⚠️ API SMN área 766 devolvió status {res.status_code}")
+            return
+
+        data = res.json()
+        updated = data.get("updated", "")
+        dt_emis = parsear_fecha(updated)
+        warnings = data.get("warnings", [])
+        reports = data.get("reports", [])
+
+        # Mapa de descripciones oficiales: (event_id, level) -> description
+        descripciones = {}
+        for rep in reports:
+            ev_id = rep.get("event_id")
+            for lv in rep.get("levels", []):
+                descripciones[(ev_id, lv.get("level"))] = lv.get("description", "")
+
         hay_alerta = False
-        
-        for item in items:
-            url_xml = obtener_link(item)
-            if not url_xml:
-                continue
-            id_xml = url_xml.split('/')[-1]
-            
-            try:
-                xml_raw = sesion.get(url_xml, headers=headers_anticache, timeout=15).text
-                xml_raw = re.sub(r'<(/?)[a-zA-Z0-9_]+:([a-zA-Z0-9_]+)', r'<\1\2', xml_raw)
-            except Exception as e_xml:
-                print(f"⚠️ No se pudo descargar {id_xml}: {e_xml}")
-                continue
+        nivel_max_global = 1
+        resumen_cartel = ""
 
-            sent_match = re.search(r'<sent[^>]*>(.*?)</sent>', xml_raw, re.I)
-            sent_tag = limpiar_cdata(sent_match.group(1)) if sent_match else ""
-            clave_alerta = f"{id_xml}_{sent_tag}"
+        # Niveles oficiales SMN: 3=Amarillo, 4=Naranja, 5=Rojo
+        mapa_niveles = {
+            3: ("amarillo", "🟡", "Riesgo meteorológico leve"),
+            4: ("naranja", "🟠", "Riesgo meteorológico moderado"),
+            5: ("rojo", "🔴", "Riesgo meteorológico alto"),
+        }
 
-            if f"VARELA_SI_{clave_alerta}" in memoria or f"VARELA_SI_{id_xml}" in memoria or id_xml in memoria:
+        for dia_info in warnings:
+            fecha_dia = dia_info.get("date", "")
+            dia_legible = formatear_fecha_solo_dia(fecha_dia)
+
+            for ev in dia_info.get("events", []):
+                ev_id = ev.get("id")
+                ev_max = ev.get("max_level") or 1
+                if ev_max not in mapa_niveles:
+                    continue
+
                 hay_alerta = True
-                continue
-            if f"VARELA_NO_{clave_alerta}" in memoria:
-                continue
-            
-            if intercepta_varela(xml_raw):
-                hay_alerta = True
-                guardar_memoria(f"VARELA_SI_{clave_alerta}", memoria)
-                
-                info = re.search(r'<info[^>]*>(.*?)</info>', xml_raw, re.DOTALL | re.I)
-                info_txt = info.group(1) if info else xml_raw
-                
-                evento = limpiar_cdata((re.search(r'<event[^>]*>(.*?)</event>', info_txt, re.I) or type('obj', (object,), {'group': lambda x: "FENÓMENO"})).group(1)).upper()
-                desc = limpiar_cdata((re.search(r'<description[^>]*>(.*?)</description>', info_txt, re.I) or type('obj', (object,), {'group': lambda x: ""})).group(1))
-                sev = limpiar_cdata((re.search(r'<severity[^>]*>(.*?)</severity>', info_txt, re.I) or type('obj', (object,), {'group': lambda x: ""})).group(1)).lower()
-                
-                dt_emis = parsear_fecha(sent_tag)
-                dt_ini = parsear_fecha((re.search(r'<onset[^>]*>(.*?)</onset>', info_txt, re.I) or re.search(r'<effective[^>]*>(.*?)</effective>', info_txt, re.I) or type('obj', (object,), {'group': lambda x: None})).group(1), sumar_minuto=True)
-                dt_fin = parsear_fecha((re.search(r'<expires[^>]*>(.*?)</expires>', info_txt, re.I) or type('obj', (object,), {'group': lambda x: None})).group(1))
-                
-                if "extreme" in sev: nivel, emoji, riesgo = "rojo", "🔴", "*Riesgo meteorológico alto*"
-                elif "severe" in sev: nivel, emoji, riesgo = "naranja", "🟠", "*Riesgo meteorológico moderado*"
-                else: nivel, emoji, riesgo = "amarillo", "🟡", "*Riesgo meteorológico leve*"
-                
-                desc_texto = re.sub(r'<br\s*/?>', '\n', desc, flags=re.I)
-                msg = (f"⚠️ El SMN actualizó su sistema a las {dt_emis[1]} hs.\n\n"
-                       f"‼️⚠️ Alerta por \"{tg_safe(evento)}\" desde {dt_ini[0]} {dt_ini[1]}hs hasta {dt_fin[0]} {dt_fin[1]}hs.- nivel {nivel} para <b>*Florencio Varela*</b>.\n\n"
-                       f"{tg_safe(desc_texto)}\n\n{emoji} {riesgo}\n\n🔗 <b>ID:</b> <code>{tg_safe(id_xml)}</code>")
-                
+                nivel_txt, emoji, riesgo = mapa_niveles[ev_max]
+                nombre_ev = EVENTOS_SMN.get(ev_id, f"FENÓMENO ({ev_id})")
+
+                levels_dict = ev.get("levels", {})
+                turnos_activos = [
+                    TURNOS_SMN[k]
+                    for k in ("early_morning", "morning", "afternoon", "night")
+                    if (levels_dict.get(k) or 1) >= 3
+                ]
+                franja_txt = ", ".join(turnos_activos) if turnos_activos else "Todo el día"
+
+                if ev_max > nivel_max_global:
+                    nivel_max_global = ev_max
+                    resumen_cartel = f"ALERTA NIVEL {nivel_txt.upper()} POR {nombre_ev} ({dia_legible} - {franja_txt})."
+
+                clave_alerta = f"SMN766_{fecha_dia}_{ev_id}_L{ev_max}_{updated}"
+                if clave_alerta in memoria:
+                    continue
+
+                guardar_memoria(clave_alerta, memoria)
+                desc_oficial = descripciones.get((ev_id, ev_max), "").strip()
+
+                msg = (
+                    f"⚠️ El SMN actualizó su sistema a las {dt_emis[1]} hs.\n\n"
+                    f"‼️⚠️ Alerta por \"{tg_safe(nombre_ev)}\" para el <b>{tg_safe(dia_legible)}</b> ({tg_safe(franja_txt)}) - nivel <b>{nivel_txt}</b> para <b>Florencio Varela</b> (Conurbano Sur).\n\n"
+                    f"{tg_safe(desc_oficial)}\n\n"
+                    f"{emoji} <i>{riesgo}</i>\n\n"
+                    f"🔗 <b>ID:</b> <code>SMN-766-{fecha_dia}-EV{ev_id}-L{ev_max}</code>"
+                )
+
                 enviar_mensaje(msg, tipo="alerta")
-                actualizar_cartel(nivel.upper(), f"ALERTA NIVEL {nivel.upper()} POR {evento}. Válido hasta {dt_fin[1]} hs.")
                 if img_bytes or url_radar:
                     enviar_foto("📡 Radar del momento", photo_url=url_radar, img_bytes=img_bytes, tipo="alerta")
-            else:
-                guardar_memoria(f"VARELA_NO_{clave_alerta}", memoria)
 
-        if es_nuevo_boletin:
-            if not hay_alerta:
+        id_update = f"SAT_UPDATE_{hashlib.md5(updated.encode()).hexdigest()}"
+        if id_update not in memoria:
+            if hay_alerta and nivel_max_global in mapa_niveles:
+                nivel_top = mapa_niveles[nivel_max_global][0].upper()
+                actualizar_cartel(nivel_top, resumen_cartel)
+            else:
                 actualizar_cartel("VERDE", "Clima tranquilo. Sin alertas vigentes.")
             guardar_memoria(id_update, memoria)
-            
+
     except Exception as e:
         print(f"Error en procesar_cap: {e}")
 
