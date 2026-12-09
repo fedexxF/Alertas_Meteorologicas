@@ -31,14 +31,15 @@ CHAT_ID_RADAR = os.environ.get('CHAT_ID_RADAR') or CHAT_ID_ALERTAS
 GIST_ID = (os.environ.get('GIST_ID') or '').strip()
 GH_TOKEN = (os.environ.get('GH_TOKEN') or '').strip()
 
+URL_SMN_AREA_PUBLICA = 'https://www.smn.gob.ar/alertas_area?loc=766'
 URL_ACP = 'https://ssl.smn.gob.ar/feeds/CAP/avisocortoplazo/rss_acpCAP.xml'
 URL_SHN_XML = 'https://www.hidro.gob.ar/cap/CapRP_xml.asp'
 
 EVENTOS_SMN = {
-    37: "LLUVIA",
-    39: "VIENTO",
+    37: "LLUVIAS",
+    39: "VIENTOS",
     40: "NEVADAS",
-    41: "TORMENTA",
+    41: "TORMENTAS",
     42: "VIENTO ZONDA",
     45: "TEMPERATURAS EXTREMAS: CALOR",
     46: "TEMPERATURAS EXTREMAS: FRÍO",
@@ -46,11 +47,11 @@ EVENTOS_SMN = {
     54: "NIEBLA",
 }
 
-TURNOS_SMN = {
-    "early_morning": "Madrugada",
-    "morning": "Mañana",
-    "afternoon": "Tarde",
-    "night": "Noche",
+RANGOS_TURNOS_SMN = {
+    "early_morning": ("00:01", "06:00"),
+    "morning": ("06:00", "11:59"),
+    "afternoon": ("12:00", "18:00"),
+    "night": ("18:00", "23:59"),
 }
 
 # Fuentes alternativas de Radar Ezeiza (RMA2) sin bloqueo de Cloudflare
@@ -114,9 +115,9 @@ def tg_safe(texto):
     texto = re.sub(r'<[^>]+>', '', texto)
     return texto.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
 
-def parsear_fecha(fecha_iso, sumar_minuto=False):
+def parsear_fecha(fecha_iso, sumar_minuto=False, restar_horas=3):
     try:
-        dt = datetime.strptime(limpiar_cdata(fecha_iso)[:19], "%Y-%m-%dT%H:%M:%S") - timedelta(hours=3)
+        dt = datetime.strptime(limpiar_cdata(fecha_iso)[:19], "%Y-%m-%dT%H:%M:%S") - timedelta(hours=restar_horas)
         if sumar_minuto:
             dt += timedelta(minutes=1)
         dias = ["LUN", "MAR", "MIE", "JUE", "VIE", "SAB", "DOM"]
@@ -469,7 +470,8 @@ def procesar_cap(memoria, url_radar, img_bytes):
 
         print("✅ Alertas SMN área 766 leídas desde Gist.")
         updated = data.get("updated", "")
-        dt_emis = parsear_fecha(updated)
+        # El campo 'updated' del SMN ya viene en hora local Argentina (ART)
+        dt_emis = parsear_fecha(updated, restar_horas=0)
         warnings = data.get("warnings", [])
         reports = data.get("reports", [])
 
@@ -507,15 +509,20 @@ def procesar_cap(memoria, url_radar, img_bytes):
 
                 levels_dict = ev.get("levels", {})
                 turnos_activos = [
-                    TURNOS_SMN[k]
-                    for k in ("early_morning", "morning", "afternoon", "night")
+                    k for k in ("early_morning", "morning", "afternoon", "night")
                     if (levels_dict.get(k) or 1) >= 3
                 ]
-                franja_txt = ", ".join(turnos_activos) if turnos_activos else "Todo el día"
+                if turnos_activos:
+                    hora_inicio = RANGOS_TURNOS_SMN[turnos_activos[0]][0]
+                    hora_fin = RANGOS_TURNOS_SMN[turnos_activos[-1]][1]
+                else:
+                    hora_inicio, hora_fin = "00:01", "23:59"
+
+                ventana_txt = f"desde <b>{tg_safe(dia_legible)} {hora_inicio}hs</b> hasta <b>{tg_safe(dia_legible)} {hora_fin} hs</b>"
 
                 if ev_max > nivel_max_global:
                     nivel_max_global = ev_max
-                    resumen_cartel = f"ALERTA NIVEL {nivel_txt.upper()} POR {nombre_ev} ({dia_legible} - {franja_txt})."
+                    resumen_cartel = f"ALERTA NIVEL {nivel_txt.upper()} POR {nombre_ev} ({dia_legible} {hora_inicio}-{hora_fin}hs)."
 
                 clave_alerta = f"SMN766_{fecha_dia}_{ev_id}_L{ev_max}_{updated}"
                 if clave_alerta in memoria:
@@ -526,10 +533,10 @@ def procesar_cap(memoria, url_radar, img_bytes):
 
                 msg = (
                     f"⚠️ El SMN actualizó su sistema a las {dt_emis[1]} hs.\n\n"
-                    f"‼️⚠️ Alerta por \"{tg_safe(nombre_ev)}\" para el <b>{tg_safe(dia_legible)}</b> ({tg_safe(franja_txt)}) - nivel <b>{nivel_txt}</b> para <b>Florencio Varela</b> (Conurbano Sur).\n\n"
+                    f"‼️⚠️ Alerta por \"{tg_safe(nombre_ev)}\" {ventana_txt} - nivel <b>{nivel_txt}</b> para <b>*Florencio Varela*</b>.\n\n"
                     f"{tg_safe(desc_oficial)}\n\n"
                     f"{emoji} <i>{riesgo}</i>\n\n"
-                    f"🔗 <b>ID:</b> <code>SMN-766-{fecha_dia}-EV{ev_id}-L{ev_max}</code>"
+                    f"🔗 <b>ID:</b> <code>SMN-766-{fecha_dia}-EV{ev_id}-L{ev_max}</code>   URL: {URL_SMN_AREA_PUBLICA}"
                 )
 
                 enviar_mensaje(msg, tipo="alerta")
