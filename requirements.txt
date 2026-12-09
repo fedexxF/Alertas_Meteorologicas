@@ -1,9 +1,6 @@
-cloudscraper==1.2.71
-js2py==0.74
-curl-cffi
+requests
+beautifulsoup4
+shapely
 numpy
 pillow
-shapely
-beautifulsoup4
-requests
-
+seleniumbase
