@@ -546,64 +546,19 @@ def procesar_cap(memoria, url_radar, img_bytes):
     except Exception as e:
         print(f"Error en procesar_cap: {e}")
 
-def procesar_acp(memoria, url_radar, img_bytes):
+def procesar_cap(memoria, url_radar, img_bytes):
     try:
-        headers_anticache = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
-        res = sesion.get(URL_ACP, headers=headers_anticache, timeout=10)
-        if res.status_code != 200: return
-            
-        items = re.findall(r'<item>(.*?)</item>', res.text, re.DOTALL | re.I)
-        for item in items:
-            url_xml = obtener_link(item)
-            if not url_xml: continue
-                
-            id_xml = url_xml.split('/')[-1]
-            if f"ACP_SI_{id_xml}" in memoria or id_xml in memoria: continue
-            if f"ACP_NO_{id_xml}" in memoria: continue
-            
-            titulo_match = re.search(r'<title>(.*?)</title>', item, re.I | re.DOTALL)
-            fenomeno_full = limpiar_cdata(titulo_match.group(1)) if titulo_match else "TORMENTAS FUERTES"
-            
-            try:
-                xml_raw = sesion.get(url_xml, headers=headers_anticache, timeout=15).text
-                xml_raw = re.sub(r'<(/?)[a-zA-Z0-9_]+:([a-zA-Z0-9_]+)', r'<\1\2', xml_raw)
-            except Exception:
-                continue
-            
-            if intercepta_varela(xml_raw):
-                guardar_memoria(f"ACP_SI_{id_xml}", memoria)
-                info = re.search(r'<info[^>]*>(.*?)</info>', xml_raw, re.DOTALL | re.I)
-                info_txt = info.group(1) if info else xml_raw
-                
-                area_match = re.search(r'<areaDesc[^>]*>(.*?)</areaDesc>', info_txt, re.I)
-                if not area_match:
-                    area_match = re.search(r'<description[^>]*>(.*?)</description>', info_txt, re.I)
-                
-                zonas_raw = limpiar_cdata(area_match.group(1)) if area_match else "Ver detalle en SMN"
-                zonas_raw = re.sub(r'(?i)Afectando parcialmente los siguientes [^:]+:\s*', '', zonas_raw).strip()
-                zonas_raw = zonas_raw.title()
-                
-                dt_fin = parsear_fecha((re.search(r'<expires[^>]*>(.*?)</expires>', info_txt, re.I) or type('obj', (object,), {'group': lambda x: None})).group(1))
-                
-                evento_safe = tg_safe(fenomeno_full.upper())
-                zonas_safe = tg_safe(zonas_raw)
-                zonas_formateadas = re.sub(r'(?i)(florencio varela)', r'<b>*\1*</b>', zonas_safe)
-                
-                msg = (f"‼️ <b>*Aviso a corto plazo del SMN por {evento_safe}.* Que afecta a *Florencio Varela*</b>\n\n"
-                       f"📍 Zonas:\n"
-                       f"{zonas_formateadas}\n\n"
-                       f"⏳ Validez hasta las {dt_fin[1]}hs del {dt_fin[0]}.")
-                
-                enviar_mensaje(msg, tipo="alerta")
-                actualizar_cartel("NARANJA", f"AVISO A CORTO PLAZO: {evento_safe}. Válido hasta {dt_fin[1]}hs.")
-                
-                if img_bytes or url_radar:
-                    enviar_foto("📡 Radar (ACP)", photo_url=url_radar, img_bytes=img_bytes, tipo="alerta")
-            else:
-                guardar_memoria(f"ACP_NO_{id_xml}", memoria)
-                
-    except Exception as e:
-        print(f"Error en procesar_acp: {e}")
+        s_smn = cffi_requests.Session(impersonate="chrome")
+        s_smn.headers.update({
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "es-AR,es;q=0.9,en;q=0.8",
+            "Referer": "https://www.smn.gob.ar/",
+        })
+        r_html = s_smn.get(URL_SMN_AREA_HTML, timeout=20)
+        m_tok = re.search(r'eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+', r_html.text)
+        if not m_tok:
+            print(f"⚠️ No se pudo extraer token JWT desde SMN (Status: {r_html.status_code}, Len: {len(r_html.text)}).")
+            return
 
 def procesar_shn(memoria):
     try:
