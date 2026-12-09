@@ -29,7 +29,8 @@ jobs:
           CHAT_ID: ${{ secrets.CHAT_ID }}
           TELEGRAM_TOKEN_RADAR: ${{ secrets.TELEGRAM_TOKEN_RADAR }}
           CHAT_ID_RADAR: ${{ secrets.CHAT_ID_RADAR }}
-          SMN_WORKER_URL: ${{ secrets.SMN_WORKER_URL }}
+          GIST_ID: ${{ secrets.GIST_ID }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
         run: python src/main.py
 
       - name: Guardar memoria (Commit y Push automático)
