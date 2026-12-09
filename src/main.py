@@ -1,12 +1,13 @@
 import os
 import io
 import re
+import time
 import html
 import hashlib
 import urllib3
 import requests
 import numpy as np
-from curl_cffi import requests as cffi_requests
+from seleniumbase import SB
 from PIL import Image, ImageDraw
 from datetime import datetime, timedelta
 from shapely.geometry import Point, Polygon
@@ -442,22 +443,31 @@ def procesar_radar(memoria, url_imagen_radar, img_bytes):
             enviar_mensaje(f"⚠️ <b>ALERTA DE SISTEMA:</b> Fallo escaneando Radar. Error: <code>{tg_safe(str(e))}</code>", tipo="radar")
             guardar_memoria(err_id, memoria)
 
+def obtener_token_smn_uc():
+    token_jwt = None
+    with SB(uc=True, test=True, locale="es") as sb:
+        sb.uc_open_with_reconnect(URL_SMN_AREA_HTML, reconnect_time=4)
+        for _ in range(15):
+            token_jwt = sb.execute_script("return window.localStorage.getItem('token');")
+            if token_jwt and token_jwt.startswith("eyJ"):
+                break
+            html_actual = sb.get_page_source()
+            m_tok = re.search(r'eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+', html_actual)
+            if m_tok:
+                token_jwt = m_tok.group(0)
+                break
+            time.sleep(1)
+    return token_jwt
+
 def procesar_cap(memoria, url_radar, img_bytes):
     try:
-        s_smn = cffi_requests.Session(impersonate="chrome")
-        s_smn.headers.update({
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "es-AR,es;q=0.9,en;q=0.8",
-            "Referer": "https://www.smn.gob.ar/",
-        })
-        r_html = s_smn.get(URL_SMN_AREA_HTML, timeout=20)
-        m_tok = re.search(r'eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+', r_html.text)
-        if not m_tok:
-            print(f"⚠️ No se pudo extraer token JWT desde SMN (Status: {r_html.status_code}, Len: {len(r_html.text)}).")
+        token_jwt = obtener_token_smn_uc()
+        if not token_jwt:
+            print("⚠️ No se pudo extraer token JWT desde SMN con Chrome UC.")
             return
 
-        token_jwt = m_tok.group(0)
-        res = s_smn.get(
+        print("✅ Token JWT obtenido vía Chrome UC.")
+        res = sesion.get(
             URL_SMN_AREA_API,
             headers={
                 "Accept": "application/json, text/plain, */*",
