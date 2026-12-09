@@ -1,6 +1,7 @@
 import os
 import io
 import re
+import json
 import html
 import hashlib
 import urllib3
@@ -26,13 +27,9 @@ CHAT_ID_ALERTAS = os.environ.get('CHAT_ID_ALERTAS') or os.environ.get('CHAT_ID')
 TOKEN_RADAR = os.environ.get('TELEGRAM_TOKEN_RADAR') or TOKEN_ALERTAS
 CHAT_ID_RADAR = os.environ.get('CHAT_ID_RADAR') or CHAT_ID_ALERTAS
 
-# Credenciales Gist (Puente con ESP32)
-GIST_ID = os.environ.get('GIST_ID')
-GH_TOKEN = os.environ.get('GH_TOKEN')
-
-# URL del Cloudflare Worker para alertas SMN Área 766 (Conurbano Sur / Florencio Varela)
-_worker_env = re.sub(r'[\s\u200b-\u200d\ufeff]', '', os.environ.get('SMN_WORKER_URL', ''))
-URL_SMN_WORKER = _worker_env if _worker_env.startswith(('http://', 'https://')) else 'https://smn-varela.fefedeq.workers.dev/'
+# Credenciales Gist (Puente SMN desde PC local + Cartel ESP32)
+GIST_ID = (os.environ.get('GIST_ID') or '').strip()
+GH_TOKEN = (os.environ.get('GH_TOKEN') or '').strip()
 
 URL_ACP = 'https://ssl.smn.gob.ar/feeds/CAP/avisocortoplazo/rss_acpCAP.xml'
 URL_SHN_XML = 'https://www.hidro.gob.ar/cap/CapRP_xml.asp'
@@ -444,18 +441,33 @@ def procesar_radar(memoria, url_imagen_radar, img_bytes):
             guardar_memoria(err_id, memoria)
 
 def procesar_cap(memoria, url_radar, img_bytes):
+    if not GIST_ID or not GH_TOKEN:
+        print("⚠️ Faltan GIST_ID o GH_TOKEN para leer el puente SMN.")
+        return
+
     try:
-        res = sesion.get(URL_SMN_WORKER, timeout=20)
+        url_gist = f"https://api.github.com/gists/{GIST_ID}"
+        headers_gh = {
+            "Authorization": f"token {GH_TOKEN}",
+            "Accept": "application/vnd.github.v3+json",
+        }
+        res = sesion.get(url_gist, headers=headers_gh, timeout=15)
         if res.status_code != 200:
-            print(f"⚠️ Worker SMN devolvió status {res.status_code}: {res.text[:200]}")
+            print(f"⚠️ No se pudo leer el Gist SMN (Status {res.status_code}).")
             return
 
-        data = res.json()
+        archivos = res.json().get("files", {})
+        if "smn_766.json" not in archivos:
+            print("⚠️ El archivo smn_766.json aún no existe en el Gist (ejecutá puente_smn.py en tu PC).")
+            return
+
+        contenido = archivos["smn_766.json"].get("content", "")
+        data = json.loads(contenido)
         if "warnings" not in data:
-            print(f"⚠️ Respuesta inesperada del Worker SMN: {str(data)[:200]}")
+            print("⚠️ smn_766.json todavía no tiene datos cargados desde la PC.")
             return
 
-        print("✅ Alertas SMN área 766 obtenidas vía Cloudflare Worker.")
+        print("✅ Alertas SMN área 766 leídas desde Gist.")
         updated = data.get("updated", "")
         dt_emis = parsear_fecha(updated)
         warnings = data.get("warnings", [])
