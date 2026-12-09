@@ -31,7 +31,8 @@ GIST_ID = os.environ.get('GIST_ID')
 GH_TOKEN = os.environ.get('GH_TOKEN')
 
 # URL del Cloudflare Worker para alertas SMN Área 766 (Conurbano Sur / Florencio Varela)
-URL_SMN_WORKER = os.environ.get('SMN_WORKER_URL', '').strip()
+_worker_env = re.sub(r'[\s\u200b-\u200d\ufeff]', '', os.environ.get('SMN_WORKER_URL', ''))
+URL_SMN_WORKER = _worker_env if _worker_env.startswith(('http://', 'https://')) else 'https://smn-varela.fefedeq.workers.dev/'
 
 URL_ACP = 'https://ssl.smn.gob.ar/feeds/CAP/avisocortoplazo/rss_acpCAP.xml'
 URL_SHN_XML = 'https://www.hidro.gob.ar/cap/CapRP_xml.asp'
@@ -443,10 +444,6 @@ def procesar_radar(memoria, url_imagen_radar, img_bytes):
             guardar_memoria(err_id, memoria)
 
 def procesar_cap(memoria, url_radar, img_bytes):
-    if not URL_SMN_WORKER:
-        print("⚠️ Falta configurar la variable de entorno SMN_WORKER_URL.")
-        return
-
     try:
         res = sesion.get(URL_SMN_WORKER, timeout=20)
         if res.status_code != 200:
