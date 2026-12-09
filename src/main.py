@@ -446,7 +446,11 @@ def procesar_radar(memoria, url_imagen_radar, img_bytes):
 def obtener_token_smn_uc():
     token_jwt = None
     with SB(uc=True, test=True, locale="es") as sb:
-        sb.uc_open_with_reconnect(URL_SMN_AREA_HTML, reconnect_time=4)
+        sb.uc_open_with_reconnect(URL_SMN_AREA_HTML, reconnect_time=6)
+        try:
+            sb.uc_gui_click_captcha()
+        except Exception:
+            pass
         for _ in range(15):
             token_jwt = sb.execute_script("return window.localStorage.getItem('token');")
             if token_jwt and token_jwt.startswith("eyJ"):
@@ -457,6 +461,8 @@ def obtener_token_smn_uc():
                 token_jwt = m_tok.group(0)
                 break
             time.sleep(1)
+        if not token_jwt:
+            print(f"DEBUG UC -> URL: {sb.get_current_url()} | Título: {sb.get_title()}")
     return token_jwt
 
 def procesar_cap(memoria, url_radar, img_bytes):
