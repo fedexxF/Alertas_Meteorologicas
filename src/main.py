@@ -1,13 +1,11 @@
 import os
 import io
 import re
-import time
 import html
 import hashlib
 import urllib3
 import requests
 import numpy as np
-from seleniumbase import SB
 from PIL import Image, ImageDraw
 from datetime import datetime, timedelta
 from shapely.geometry import Point, Polygon
@@ -32,9 +30,10 @@ CHAT_ID_RADAR = os.environ.get('CHAT_ID_RADAR') or CHAT_ID_ALERTAS
 GIST_ID = os.environ.get('GIST_ID')
 GH_TOKEN = os.environ.get('GH_TOKEN')
 
+# URL del Cloudflare Worker para alertas SMN Área 766 (Conurbano Sur / Florencio Varela)
+URL_SMN_WORKER = os.environ.get('SMN_WORKER_URL', '').strip()
+
 URL_ACP = 'https://ssl.smn.gob.ar/feeds/CAP/avisocortoplazo/rss_acpCAP.xml'
-URL_SMN_AREA_HTML = 'https://www.smn.gob.ar/alertas_area?loc=766'
-URL_SMN_AREA_API = 'https://ws1.smn.gob.ar/v1/warning/alert/area/766'
 URL_SHN_XML = 'https://www.hidro.gob.ar/cap/CapRP_xml.asp'
 
 EVENTOS_SMN = {
@@ -443,51 +442,23 @@ def procesar_radar(memoria, url_imagen_radar, img_bytes):
             enviar_mensaje(f"⚠️ <b>ALERTA DE SISTEMA:</b> Fallo escaneando Radar. Error: <code>{tg_safe(str(e))}</code>", tipo="radar")
             guardar_memoria(err_id, memoria)
 
-def obtener_token_smn_uc():
-    token_jwt = None
-    with SB(uc=True, test=True, locale="es") as sb:
-        sb.uc_open_with_reconnect(URL_SMN_AREA_HTML, reconnect_time=6)
-        try:
-            sb.uc_gui_click_captcha()
-        except Exception:
-            pass
-        for _ in range(15):
-            token_jwt = sb.execute_script("return window.localStorage.getItem('token');")
-            if token_jwt and token_jwt.startswith("eyJ"):
-                break
-            html_actual = sb.get_page_source()
-            m_tok = re.search(r'eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+', html_actual)
-            if m_tok:
-                token_jwt = m_tok.group(0)
-                break
-            time.sleep(1)
-        if not token_jwt:
-            print(f"DEBUG UC -> URL: {sb.get_current_url()} | Título: {sb.get_title()}")
-    return token_jwt
-
 def procesar_cap(memoria, url_radar, img_bytes):
-    try:
-        token_jwt = obtener_token_smn_uc()
-        if not token_jwt:
-            print("⚠️ No se pudo extraer token JWT desde SMN con Chrome UC.")
-            return
+    if not URL_SMN_WORKER:
+        print("⚠️ Falta configurar la variable de entorno SMN_WORKER_URL.")
+        return
 
-        print("✅ Token JWT obtenido vía Chrome UC.")
-        res = sesion.get(
-            URL_SMN_AREA_API,
-            headers={
-                "Accept": "application/json, text/plain, */*",
-                "Origin": "https://www.smn.gob.ar",
-                "Referer": "https://www.smn.gob.ar/",
-                "Authorization": f"JWT {token_jwt}",
-            },
-            timeout=15,
-        )
+    try:
+        res = sesion.get(URL_SMN_WORKER, timeout=20)
         if res.status_code != 200:
-            print(f"⚠️ API SMN área 766 devolvió status {res.status_code}")
+            print(f"⚠️ Worker SMN devolvió status {res.status_code}: {res.text[:200]}")
             return
 
         data = res.json()
+        if "warnings" not in data:
+            print(f"⚠️ Respuesta inesperada del Worker SMN: {str(data)[:200]}")
+            return
+
+        print("✅ Alertas SMN área 766 obtenidas vía Cloudflare Worker.")
         updated = data.get("updated", "")
         dt_emis = parsear_fecha(updated)
         warnings = data.get("warnings", [])
