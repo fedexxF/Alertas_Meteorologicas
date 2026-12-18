@@ -524,3 +524,7 @@ CAPRSS_NO_CAP_20261218031112_Lluvia_Patagonia_alertas_alertas_15.xml
 CAPRSS_NO_CAP_20261218031112_Lluvia_Patagonia_alertas_alertas_16.xml
 CAPRSS_NO_CAP_20261218031112_Lluvia_Patagonia_alertas_alertas_17.xml
 ACP_NO_2026_12_18_0402_cap_es.xml
+ACP_NO_2026_12_18_0428_cap_es.xml
+ECOS_2026-12-18_01_30_25
+ECOS_2026-12-18_01_30_60
+ECOS_2026-12-18_01_30_100
