@@ -133,24 +133,16 @@ def parsear_fecha(fecha_iso, sumar_minuto=False, restar_horas=3):
         return "N/A", "XX:XX"
 
 def parsear_fecha_cap_smart(fecha_iso):
-    """Respeta el offset horario si el XML trae '-03:00' o 'Z'; si no, asume UTC."""
+    """Los XML CAP del SMN publican las horas en UTC: siempre resta 3h para pasar a hora Argentina."""
     raw = limpiar_cdata(fecha_iso)
     if not raw:
         return "N/A", "XX:XX", ""
-    solo_fecha = raw[:10]
     try:
-        if "-03:00" in raw or "-0300" in raw:
-            dia, hora = parsear_fecha(raw, restar_horas=0)
-        elif raw.endswith("Z") or "+00:00" in raw or "+0000" in raw:
-            dt = datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S") - timedelta(hours=3)
-            dias = ["LUN", "MAR", "MIE", "JUE", "VIE", "SAB", "DOM"]
-            dia, hora = f"{dias[dt.weekday()]} {dt.strftime('%d/%m')}", dt.strftime('%H:%M')
-            solo_fecha = dt.strftime("%Y-%m-%d")
-        else:
-            dia, hora = parsear_fecha(raw, restar_horas=0)
-        return dia, hora, solo_fecha
+        dt = datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S") - timedelta(hours=3)
+        dias = ["LUN", "MAR", "MIE", "JUE", "VIE", "SAB", "DOM"]
+        return f"{dias[dt.weekday()]} {dt.strftime('%d/%m')}", dt.strftime('%H:%M'), dt.strftime("%Y-%m-%d")
     except Exception:
-        return "N/A", "XX:XX", solo_fecha
+        return "N/A", "XX:XX", raw[:10]
 
 def formatear_fecha_solo_dia(fecha_str):
     try:
