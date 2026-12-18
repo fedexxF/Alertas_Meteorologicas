@@ -32,6 +32,7 @@ GIST_ID = (os.environ.get('GIST_ID') or '').strip()
 GH_TOKEN = (os.environ.get('GH_TOKEN') or '').strip()
 
 URL_SMN_AREA_PUBLICA = 'https://www.smn.gob.ar/alertas_area?loc=766'
+URL_ALERTA_CAP_RSS = 'https://ssl.smn.gob.ar/feeds/CAP/rss_alertaCAP_nuevo_2026.xml'
 URL_ACP = 'https://ssl.smn.gob.ar/feeds/CAP/avisocortoplazo/rss_acpCAP.xml'
 URL_SHN_XML = 'https://www.hidro.gob.ar/cap/CapRP_xml.asp'
 
@@ -52,6 +53,12 @@ RANGOS_TURNOS_SMN = {
     "morning": ("06:00", "11:59"),
     "afternoon": ("12:00", "18:00"),
     "night": ("18:00", "23:59"),
+}
+
+MAPA_NIVELES = {
+    3: ("amarillo", "🟡", "Riesgo meteorológico leve"),
+    4: ("naranja", "🟠", "Riesgo meteorológico moderado"),
+    5: ("rojo", "🔴", "Riesgo meteorológico alto"),
 }
 
 # Fuentes alternativas de Radar Ezeiza (RMA2) sin bloqueo de Cloudflare
@@ -122,8 +129,28 @@ def parsear_fecha(fecha_iso, sumar_minuto=False, restar_horas=3):
             dt += timedelta(minutes=1)
         dias = ["LUN", "MAR", "MIE", "JUE", "VIE", "SAB", "DOM"]
         return f"{dias[dt.weekday()]} {dt.strftime('%d/%m')}", dt.strftime('%H:%M')
-    except:
+    except Exception:
         return "N/A", "XX:XX"
+
+def parsear_fecha_cap_smart(fecha_iso):
+    """Respeta el offset horario si el XML trae '-03:00' o 'Z'; si no, asume UTC."""
+    raw = limpiar_cdata(fecha_iso)
+    if not raw:
+        return "N/A", "XX:XX", ""
+    solo_fecha = raw[:10]
+    try:
+        if "-03:00" in raw or "-0300" in raw:
+            dia, hora = parsear_fecha(raw, restar_horas=0)
+        elif raw.endswith("Z") or "+00:00" in raw or "+0000" in raw:
+            dt = datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S") - timedelta(hours=3)
+            dias = ["LUN", "MAR", "MIE", "JUE", "VIE", "SAB", "DOM"]
+            dia, hora = f"{dias[dt.weekday()]} {dt.strftime('%d/%m')}", dt.strftime('%H:%M')
+            solo_fecha = dt.strftime("%Y-%m-%d")
+        else:
+            dia, hora = parsear_fecha(raw, restar_horas=0)
+        return dia, hora, solo_fecha
+    except Exception:
+        return "N/A", "XX:XX", solo_fecha
 
 def formatear_fecha_solo_dia(fecha_str):
     try:
@@ -133,9 +160,30 @@ def formatear_fecha_solo_dia(fecha_str):
     except Exception:
         return fecha_str
 
+def normalizar_evento_clave(nombre_ev):
+    t = (nombre_ev or "").upper().strip()
+    t = re.sub(r'[^A-Z0-9]+', '_', t).strip('_')
+    if t.endswith('S') and len(t) > 5:
+        t = t[:-1]
+    return t or "ALERTA"
+
 def obtener_link(item_xml):
     match = re.search(r'<link[^>]*href=["\'](.*?)["\']', item_xml, re.I) or re.search(r'<link>\s*(.*?)\s*</link>', item_xml, re.I | re.DOTALL)
     return match.group(1).strip() if match else None
+
+def extraer_tag(xml_txt, tag):
+    m = re.search(rf'<{tag}[^>]*>(.*?)</{tag}>', xml_txt, re.I | re.DOTALL)
+    return limpiar_cdata(m.group(1)) if m else ""
+
+def detectar_nivel_cap(texto_busqueda):
+    t = (texto_busqueda or "").lower()
+    if "rojo" in t or "extreme" in t or "nivel 5" in t or "alerta roja" in t:
+        return 5
+    if "naranja" in t or "severe" in t or "nivel 4" in t or "alerta naranja" in t:
+        return 4
+    if "amarillo" in t or "moderate" in t or "nivel 3" in t or "alerta amarilla" in t:
+        return 3
+    return 1
 
 # ==========================================
 # MÓDULOS DE TELEGRAM Y GIST
@@ -444,7 +492,7 @@ def procesar_radar(memoria, url_imagen_radar, img_bytes):
 def procesar_cap(memoria, url_radar, img_bytes):
     if not GIST_ID or not GH_TOKEN:
         print("⚠️ Faltan GIST_ID o GH_TOKEN para leer el puente SMN.")
-        return
+        return False
 
     try:
         url_gist = f"https://api.github.com/gists/{GIST_ID}"
@@ -455,18 +503,18 @@ def procesar_cap(memoria, url_radar, img_bytes):
         res = sesion.get(url_gist, headers=headers_gh, timeout=15)
         if res.status_code != 200:
             print(f"⚠️ No se pudo leer el Gist SMN (Status {res.status_code}).")
-            return
+            return False
 
         archivos = res.json().get("files", {})
         if "smn_766.json" not in archivos:
             print("⚠️ El archivo smn_766.json aún no existe en el Gist (ejecutá puente_smn.py en tu PC).")
-            return
+            return False
 
         contenido = archivos["smn_766.json"].get("content", "")
         data = json.loads(contenido)
         if "warnings" not in data:
             print("⚠️ smn_766.json todavía no tiene datos cargados desde la PC.")
-            return
+            return False
 
         print("✅ Alertas SMN área 766 leídas desde Gist.")
         updated = data.get("updated", "")
@@ -486,13 +534,6 @@ def procesar_cap(memoria, url_radar, img_bytes):
         nivel_max_global = 1
         resumen_cartel = ""
 
-        # Niveles oficiales SMN: 3=Amarillo, 4=Naranja, 5=Rojo
-        mapa_niveles = {
-            3: ("amarillo", "🟡", "Riesgo meteorológico leve"),
-            4: ("naranja", "🟠", "Riesgo meteorológico moderado"),
-            5: ("rojo", "🔴", "Riesgo meteorológico alto"),
-        }
-
         for dia_info in warnings:
             fecha_dia = dia_info.get("date", "")
             dia_legible = formatear_fecha_solo_dia(fecha_dia)
@@ -500,11 +541,11 @@ def procesar_cap(memoria, url_radar, img_bytes):
             for ev in dia_info.get("events", []):
                 ev_id = ev.get("id")
                 ev_max = ev.get("max_level") or 1
-                if ev_max not in mapa_niveles:
+                if ev_max not in MAPA_NIVELES:
                     continue
 
                 hay_alerta = True
-                nivel_txt, emoji, riesgo = mapa_niveles[ev_max]
+                nivel_txt, emoji, riesgo = MAPA_NIVELES[ev_max]
                 nombre_ev = EVENTOS_SMN.get(ev_id, f"FENÓMENO ({ev_id})")
 
                 levels_dict = ev.get("levels", {})
@@ -525,10 +566,12 @@ def procesar_cap(memoria, url_radar, img_bytes):
                     resumen_cartel = f"ALERTA NIVEL {nivel_txt.upper()} POR {nombre_ev} ({dia_legible} {hora_inicio}-{hora_fin}hs)."
 
                 clave_alerta = f"SMN766_{fecha_dia}_{ev_id}_L{ev_max}_{updated}"
-                if clave_alerta in memoria:
+                clave_compartida = f"ALERTA_ACTIVA_{fecha_dia}_{normalizar_evento_clave(nombre_ev)}_{nivel_txt.upper()}"
+                if clave_alerta in memoria or clave_compartida in memoria:
                     continue
 
                 guardar_memoria(clave_alerta, memoria)
+                guardar_memoria(clave_compartida, memoria)
                 desc_oficial = descripciones.get((ev_id, ev_max), "").strip()
 
                 msg = (
@@ -545,15 +588,109 @@ def procesar_cap(memoria, url_radar, img_bytes):
 
         id_update = f"SAT_UPDATE_{hashlib.md5(updated.encode()).hexdigest()}"
         if id_update not in memoria:
-            if hay_alerta and nivel_max_global in mapa_niveles:
-                nivel_top = mapa_niveles[nivel_max_global][0].upper()
+            if hay_alerta and nivel_max_global in MAPA_NIVELES:
+                nivel_top = MAPA_NIVELES[nivel_max_global][0].upper()
                 actualizar_cartel(nivel_top, resumen_cartel)
             else:
                 actualizar_cartel("VERDE", "Clima tranquilo. Sin alertas vigentes.")
             guardar_memoria(id_update, memoria)
 
+        return True
+
     except Exception as e:
         print(f"Error en procesar_cap: {e}")
+        return False
+
+def procesar_cap_rss(memoria, url_radar, img_bytes):
+    """Fuente de respaldo (RSS CAP 2026) por si la PC local está apagada."""
+    try:
+        headers_anticache = {
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        }
+        res = sesion.get(URL_ALERTA_CAP_RSS, headers=headers_anticache, timeout=15)
+        if res.status_code != 200:
+            print(f"⚠️ RSS Alertas CAP devolvió status {res.status_code}.")
+            return
+
+        res.encoding = 'utf-8'
+        items = re.findall(r'<item>(.*?)</item>', res.text, re.DOTALL | re.I)
+        if not items:
+            print("ℹ️ RSS Alertas CAP operativo pero sin items activos.")
+            return
+
+        print(f"✅ RSS Alertas CAP consultado ({len(items)} items).")
+        for item in items:
+            url_xml = obtener_link(item)
+            if not url_xml:
+                continue
+
+            id_xml = url_xml.split('/')[-1]
+            if f"CAPRSS_SI_{id_xml}" in memoria or f"CAPRSS_NO_{id_xml}" in memoria:
+                continue
+
+            titulo_item = limpiar_cdata(extraer_tag(item, "title"))
+            try:
+                r_xml = sesion.get(url_xml, headers=headers_anticache, timeout=15)
+                if r_xml.status_code != 200:
+                    continue
+                r_xml.encoding = 'utf-8'
+                xml_raw = re.sub(r'<(/?)[a-zA-Z0-9_]+:([a-zA-Z0-9_]+)', r'<\1\2', r_xml.text)
+            except Exception:
+                continue
+
+            if not intercepta_varela(xml_raw):
+                guardar_memoria(f"CAPRSS_NO_{id_xml}", memoria)
+                continue
+
+            info_txt = extraer_tag(xml_raw, "info") or xml_raw
+            sent_raw = extraer_tag(xml_raw, "sent")
+            onset_raw = extraer_tag(info_txt, "onset") or extraer_tag(info_txt, "effective")
+            expires_raw = extraer_tag(info_txt, "expires")
+
+            _, hora_emis, _ = parsear_fecha_cap_smart(sent_raw)
+            dia_ini, hora_ini, fecha_ini_iso = parsear_fecha_cap_smart(onset_raw)
+            dia_fin, hora_fin, _ = parsear_fecha_cap_smart(expires_raw)
+
+            nombre_ev = (extraer_tag(info_txt, "event") or titulo_item or "ALERTA METEOROLÓGICA").upper()
+            desc_oficial = extraer_tag(info_txt, "description")
+            desc_oficial = re.sub(r'<br\s*/?>', '\n', desc_oficial, flags=re.I)
+            headline = extraer_tag(info_txt, "headline")
+            severity = extraer_tag(info_txt, "severity")
+
+            nivel_num = detectar_nivel_cap(f"{titulo_item} {headline} {severity} {desc_oficial}")
+            if nivel_num not in MAPA_NIVELES:
+                guardar_memoria(f"CAPRSS_NO_{id_xml}", memoria)
+                continue
+
+            nivel_txt, emoji, riesgo = MAPA_NIVELES[nivel_num]
+            identifier = extraer_tag(xml_raw, "identifier") or id_xml.replace(".xml", "")
+
+            clave_compartida = f"ALERTA_ACTIVA_{fecha_ini_iso}_{normalizar_evento_clave(nombre_ev)}_{nivel_txt.upper()}"
+            guardar_memoria(f"CAPRSS_SI_{id_xml}", memoria)
+
+            if clave_compartida in memoria:
+                continue
+
+            guardar_memoria(clave_compartida, memoria)
+            ventana_txt = f"desde <b>{tg_safe(dia_ini)} {hora_ini}hs</b> hasta <b>{tg_safe(dia_fin)} {hora_fin} hs</b>"
+
+            msg = (
+                f"⚠️ El SMN actualizó su sistema a las {hora_emis} hs.\n\n"
+                f"‼️⚠️ Alerta por \"{tg_safe(nombre_ev)}\" {ventana_txt} - nivel <b>{nivel_txt}</b> para <b>*Florencio Varela*</b>.\n\n"
+                f"{tg_safe(desc_oficial)}\n\n"
+                f"{emoji} <i>{riesgo}</i>\n\n"
+                f"🔗 <b>ID:</b> <code>{tg_safe(identifier)}</code>   URL: {url_xml}"
+            )
+
+            enviar_mensaje(msg, tipo="alerta")
+            actualizar_cartel(nivel_txt.upper(), f"ALERTA NIVEL {nivel_txt.upper()} POR {nombre_ev} ({dia_ini} {hora_ini}-{hora_fin}hs).")
+            if img_bytes or url_radar:
+                enviar_foto("📡 Radar del momento", photo_url=url_radar, img_bytes=img_bytes, tipo="alerta")
+
+    except Exception as e:
+        print(f"Error en procesar_cap_rss: {e}")
 
 def procesar_acp(memoria, url_radar, img_bytes):
     try:
@@ -659,8 +796,11 @@ if __name__ == '__main__':
     radar_url, radar_bytes = obtener_radar_disponible()
     print(f"URL del radar detectada: {radar_url}")
     
-    print("Procesando Alertas CAP (SMN)...")
+    print("Procesando Alertas CAP (SMN - Gist PC)...")
     procesar_cap(memoria_actual, radar_url, radar_bytes)
+
+    print("Procesando Alertas CAP (SMN - RSS Respaldo)...")
+    procesar_cap_rss(memoria_actual, radar_url, radar_bytes)
     
     print("Procesando Avisos a Corto Plazo (ACP)...")
     procesar_acp(memoria_actual, radar_url, radar_bytes)
