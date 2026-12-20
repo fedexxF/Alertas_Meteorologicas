@@ -2680,3 +2680,4 @@ CAPRSS_NO_CAP_20261220225539_Viento_Patagonia_alertas_alertas_5.xml
 CAPRSS_NO_CAP_20261220225539_Viento_Patagonia_alertas_alertas_9.xml
 ACP_NO_2026_12_20_2305_cap_es.xml
 ACP_NO_2026_12_20_2327_cap_es.xml
+ECOS_2026-12-20_20_30_60
