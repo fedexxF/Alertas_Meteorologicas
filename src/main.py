@@ -508,8 +508,8 @@ def procesar_cap(memoria, url_radar, img_bytes):
             print("⚠️ smn_766.json todavía no tiene datos cargados desde la PC.")
             return False
 
-        print("✅ Alertas SMN área 766 leídas desde Gist.")
         updated = data.get("updated", "")
+        print(f"✅ Alertas SMN área 766 leídas desde Gist (updated: {updated}).")
         # El campo 'updated' del SMN ya viene en hora local Argentina (ART)
         dt_emis = parsear_fecha(updated, restar_horas=0)
         warnings = data.get("warnings", [])
@@ -558,8 +558,9 @@ def procesar_cap(memoria, url_radar, img_bytes):
                     resumen_cartel = f"ALERTA NIVEL {nivel_txt.upper()} POR {nombre_ev} ({dia_legible} {hora_inicio}-{hora_fin}hs)."
 
                 clave_alerta = f"SMN766_{fecha_dia}_{ev_id}_L{ev_max}_{updated}"
-                clave_compartida = f"ALERTA_ACTIVA_{fecha_dia}_{normalizar_evento_clave(nombre_ev)}_{nivel_txt.upper()}"
+                clave_compartida = f"ALERTA_ACTIVA_{fecha_dia}_{hora_inicio}_{hora_fin}_{normalizar_evento_clave(nombre_ev)}_{nivel_txt.upper()}"
                 if clave_alerta in memoria or clave_compartida in memoria:
+                    print(f"ℹ️ [GIST] Omitida por memoria: {clave_compartida}")
                     continue
 
                 guardar_memoria(clave_alerta, memoria)
@@ -626,10 +627,12 @@ def procesar_cap_rss(memoria, url_radar, img_bytes):
             try:
                 r_xml = sesion.get(url_xml, headers=headers_anticache, timeout=15)
                 if r_xml.status_code != 200:
+                    print(f"ℹ️ [RSS] No se pudo descargar {id_xml} (Status {r_xml.status_code}).")
                     continue
                 r_xml.encoding = 'utf-8'
                 xml_raw = re.sub(r'<(/?)[a-zA-Z0-9_]+:([a-zA-Z0-9_]+)', r'<\1\2', r_xml.text)
-            except Exception:
+            except Exception as e:
+                print(f"ℹ️ [RSS] Error descargando {id_xml}: {e}")
                 continue
 
             if not intercepta_varela(xml_raw):
@@ -653,16 +656,18 @@ def procesar_cap_rss(memoria, url_radar, img_bytes):
 
             nivel_num = detectar_nivel_cap(f"{titulo_item} {headline} {severity} {desc_oficial}")
             if nivel_num not in MAPA_NIVELES:
+                print(f"ℹ️ [RSS] Descartada por nivel no reconocido ({id_xml}): severity='{severity}'")
                 guardar_memoria(f"CAPRSS_NO_{id_xml}", memoria)
                 continue
 
             nivel_txt, emoji, riesgo = MAPA_NIVELES[nivel_num]
             identifier = extraer_tag(xml_raw, "identifier") or id_xml.replace(".xml", "")
 
-            clave_compartida = f"ALERTA_ACTIVA_{fecha_ini_iso}_{normalizar_evento_clave(nombre_ev)}_{nivel_txt.upper()}"
+            clave_compartida = f"ALERTA_ACTIVA_{fecha_ini_iso}_{hora_ini}_{hora_fin}_{normalizar_evento_clave(nombre_ev)}_{nivel_txt.upper()}"
             guardar_memoria(f"CAPRSS_SI_{id_xml}", memoria)
 
             if clave_compartida in memoria:
+                print(f"ℹ️ [RSS] Omitida por memoria: {clave_compartida}")
                 continue
 
             guardar_memoria(clave_compartida, memoria)
