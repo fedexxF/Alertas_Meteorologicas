@@ -159,6 +159,19 @@ def normalizar_evento_clave(nombre_ev):
         t = t[:-1]
     return t or "ALERTA"
 
+def hora_a_turno(hora_str):
+    try:
+        h = int(hora_str.split(":")[0])
+        if h < 6:
+            return "early_morning"
+        if h < 12:
+            return "morning"
+        if h < 18:
+            return "afternoon"
+        return "night"
+    except Exception:
+        return "all"
+
 def obtener_link(item_xml):
     match = re.search(r'<link[^>]*href=["\'](.*?)["\']', item_xml, re.I) or re.search(r'<link>\s*(.*?)\s*</link>', item_xml, re.I | re.DOTALL)
     return match.group(1).strip() if match else None
@@ -543,6 +556,7 @@ def procesar_cap(memoria, url_radar, img_bytes):
                 levels_dict = ev.get("levels", {})
                 orden_turnos = ("early_morning", "morning", "afternoon", "night")
                 activos_bool = [(levels_dict.get(k) or 1) >= 3 for k in orden_turnos]
+                turnos_activos = [k for k, activo in zip(orden_turnos, activos_bool) if activo]
 
                 bloques = []
                 i = 0
@@ -577,14 +591,23 @@ def procesar_cap(memoria, url_radar, img_bytes):
                     nivel_max_global = ev_max
                     resumen_cartel = f"ALERTA NIVEL {nivel_txt.upper()} POR {nombre_ev} ({dia_legible} {franjas_resumen})."
 
+                ev_norm = normalizar_evento_clave(nombre_ev)
                 clave_alerta = f"SMN766_{fecha_dia}_{ev_id}_L{ev_max}_{updated}"
-                clave_compartida = f"ALERTA_ACTIVA_{fecha_dia}_{clave_franjas}_{normalizar_evento_clave(nombre_ev)}_{nivel_txt.upper()}"
+                clave_compartida = f"ALERTA_ACTIVA_{fecha_dia}_{clave_franjas}_{ev_norm}_{nivel_txt.upper()}"
+                claves_turnos = [
+                    f"ALERTA_TURNO_{fecha_dia}_{t}_{ev_norm}_{nivel_txt.upper()}"
+                    for t in turnos_activos
+                ]
+
                 if clave_alerta in memoria or clave_compartida in memoria:
                     print(f"ℹ️ [GIST] Omitida por memoria: {clave_compartida}")
                     continue
 
                 guardar_memoria(clave_alerta, memoria)
                 guardar_memoria(clave_compartida, memoria)
+                for ct in claves_turnos:
+                    guardar_memoria(ct, memoria)
+
                 desc_oficial = descripciones.get((ev_id, ev_max), "").strip()
 
                 msg = (
@@ -615,7 +638,7 @@ def procesar_cap(memoria, url_radar, img_bytes):
         return False
 
 def procesar_cap_rss(memoria, url_radar, img_bytes):
-    """Fuente de respaldo (RSS CAP 2026) por si la PC local está apagada."""
+    """Fuente de respaldo (RSS CAP 2026) que solo corre si el Gist de la PC no está disponible."""
     try:
         headers_anticache = {
             "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -683,14 +706,18 @@ def procesar_cap_rss(memoria, url_radar, img_bytes):
             nivel_txt, emoji, riesgo = MAPA_NIVELES[nivel_num]
             identifier = extraer_tag(xml_raw, "identifier") or id_xml.replace(".xml", "")
 
-            clave_compartida = f"ALERTA_ACTIVA_{fecha_ini_iso}_{hora_ini}_{hora_fin}_{normalizar_evento_clave(nombre_ev)}_{nivel_txt.upper()}"
+            ev_norm = normalizar_evento_clave(nombre_ev)
+            turno_ini = hora_a_turno(hora_ini)
+            clave_turno = f"ALERTA_TURNO_{fecha_ini_iso}_{turno_ini}_{ev_norm}_{nivel_txt.upper()}"
+            clave_compartida = f"ALERTA_ACTIVA_{fecha_ini_iso}_{hora_ini}_{hora_fin}_{ev_norm}_{nivel_txt.upper()}"
             guardar_memoria(f"CAPRSS_SI_{id_xml}", memoria)
 
-            if clave_compartida in memoria:
-                print(f"ℹ️ [RSS] Omitida por memoria: {clave_compartida}")
+            if clave_compartida in memoria or clave_turno in memoria:
+                print(f"ℹ️ [RSS] Omitida por memoria: {clave_turno}")
                 continue
 
             guardar_memoria(clave_compartida, memoria)
+            guardar_memoria(clave_turno, memoria)
             ventana_txt = f"desde <b>{tg_safe(dia_ini)} {hora_ini}hs</b> hasta <b>{tg_safe(dia_fin)} {hora_fin} hs</b>"
 
             msg = (
@@ -814,10 +841,13 @@ if __name__ == '__main__':
     print(f"URL del radar detectada: {radar_url}")
     
     print("Procesando Alertas CAP (SMN - Gist PC)...")
-    procesar_cap(memoria_actual, radar_url, radar_bytes)
+    gist_ok = procesar_cap(memoria_actual, radar_url, radar_bytes)
 
-    print("Procesando Alertas CAP (SMN - RSS Respaldo)...")
-    procesar_cap_rss(memoria_actual, radar_url, radar_bytes)
+    if not gist_ok:
+        print("Gist no disponible; activando respaldo RSS CAP...")
+        procesar_cap_rss(memoria_actual, radar_url, radar_bytes)
+    else:
+        print("ℹ️ [RSS] Omitido porque el Gist respondió correctamente.")
     
     print("Procesando Avisos a Corto Plazo (ACP)...")
     procesar_acp(memoria_actual, radar_url, radar_bytes)
