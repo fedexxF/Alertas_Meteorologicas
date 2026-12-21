@@ -541,24 +541,44 @@ def procesar_cap(memoria, url_radar, img_bytes):
                 nombre_ev = EVENTOS_SMN.get(ev_id, f"FENÓMENO ({ev_id})")
 
                 levels_dict = ev.get("levels", {})
-                turnos_activos = [
-                    k for k in ("early_morning", "morning", "afternoon", "night")
-                    if (levels_dict.get(k) or 1) >= 3
-                ]
-                if turnos_activos:
-                    hora_inicio = RANGOS_TURNOS_SMN[turnos_activos[0]][0]
-                    hora_fin = RANGOS_TURNOS_SMN[turnos_activos[-1]][1]
-                else:
-                    hora_inicio, hora_fin = "00:01", "23:59"
+                orden_turnos = ("early_morning", "morning", "afternoon", "night")
+                activos_bool = [(levels_dict.get(k) or 1) >= 3 for k in orden_turnos]
 
-                ventana_txt = f"desde <b>{tg_safe(dia_legible)} {hora_inicio}hs</b> hasta <b>{tg_safe(dia_legible)} {hora_fin} hs</b>"
+                bloques = []
+                i = 0
+                while i < len(orden_turnos):
+                    if activos_bool[i]:
+                        inicio = RANGOS_TURNOS_SMN[orden_turnos[i]][0]
+                        while i + 1 < len(orden_turnos) and activos_bool[i + 1]:
+                            i += 1
+                        fin = RANGOS_TURNOS_SMN[orden_turnos[i]][1]
+                        bloques.append((inicio, fin))
+                    i += 1
+
+                if not bloques:
+                    bloques = [("00:01", "23:59")]
+
+                if len(bloques) == 1:
+                    h_ini, h_fin = bloques[0]
+                    ventana_txt = f"desde <b>{tg_safe(dia_legible)} {h_ini}hs</b> hasta <b>{tg_safe(dia_legible)} {h_fin} hs</b>"
+                    franjas_resumen = f"{h_ini}-{h_fin}hs"
+                    clave_franjas = f"{h_ini}_{h_fin}"
+                else:
+                    partes = [f"de <b>{h_ini} a {h_fin} hs</b>" for h_ini, h_fin in bloques]
+                    if len(partes) == 2:
+                        franjas_html = f"{partes[0]} y {partes[1]}"
+                    else:
+                        franjas_html = ", ".join(partes[:-1]) + f" y {partes[-1]}"
+                    ventana_txt = f"para el <b>{tg_safe(dia_legible)}</b> {franjas_html}"
+                    franjas_resumen = " / ".join([f"{h_ini}-{h_fin}hs" for h_ini, h_fin in bloques])
+                    clave_franjas = "_".join([f"{h_ini}-{h_fin}" for h_ini, h_fin in bloques])
 
                 if ev_max > nivel_max_global:
                     nivel_max_global = ev_max
-                    resumen_cartel = f"ALERTA NIVEL {nivel_txt.upper()} POR {nombre_ev} ({dia_legible} {hora_inicio}-{hora_fin}hs)."
+                    resumen_cartel = f"ALERTA NIVEL {nivel_txt.upper()} POR {nombre_ev} ({dia_legible} {franjas_resumen})."
 
                 clave_alerta = f"SMN766_{fecha_dia}_{ev_id}_L{ev_max}_{updated}"
-                clave_compartida = f"ALERTA_ACTIVA_{fecha_dia}_{hora_inicio}_{hora_fin}_{normalizar_evento_clave(nombre_ev)}_{nivel_txt.upper()}"
+                clave_compartida = f"ALERTA_ACTIVA_{fecha_dia}_{clave_franjas}_{normalizar_evento_clave(nombre_ev)}_{nivel_txt.upper()}"
                 if clave_alerta in memoria or clave_compartida in memoria:
                     print(f"ℹ️ [GIST] Omitida por memoria: {clave_compartida}")
                     continue
