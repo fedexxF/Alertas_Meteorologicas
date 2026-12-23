@@ -27,7 +27,7 @@ CHAT_ID_ALERTAS = os.environ.get('CHAT_ID_ALERTAS') or os.environ.get('CHAT_ID')
 TOKEN_RADAR = os.environ.get('TELEGRAM_TOKEN_RADAR') or TOKEN_ALERTAS
 CHAT_ID_RADAR = os.environ.get('CHAT_ID_RADAR') or CHAT_ID_ALERTAS
 
-# Credenciales Gist (Puente SMN desde PC local + Cartel ESP32)
+# Credenciales Gist (Puente SMN desde PC local/Android + Cartel ESP32)
 GIST_ID = (os.environ.get('GIST_ID') or '').strip()
 GH_TOKEN = (os.environ.get('GH_TOKEN') or '').strip()
 
@@ -113,6 +113,22 @@ def guardar_memoria(id_alerta, memoria_set):
     memoria_set.add(id_alerta)
     with open(ARCHIVO_MEMORIA, 'a') as f:
         f.write(f"{id_alerta}\n")
+
+def obtener_estado_previo_smn(memoria_set):
+    for linea in memoria_set:
+        if linea.startswith("ESTADO_SMN_ACTUAL="):
+            return linea.split("=", 1)[1].strip()
+    return "DESCONOCIDO"
+
+def actualizar_estado_smn(nuevo_estado, memoria_set):
+    viejas = [l for l in memoria_set if l.startswith("ESTADO_SMN_ACTUAL=")]
+    for v in viejas:
+        memoria_set.discard(v)
+    memoria_set.add(f"ESTADO_SMN_ACTUAL={nuevo_estado}")
+    os.makedirs(os.path.dirname(ARCHIVO_MEMORIA), exist_ok=True)
+    with open(ARCHIVO_MEMORIA, 'w') as f:
+        for l in sorted(memoria_set):
+            f.write(f"{l}\n")
         
 def limpiar_cdata(texto):
     texto = re.sub(r'<!\[CDATA\[(.*?)\]\]>', r'\1', texto or "", flags=re.DOTALL)
@@ -512,13 +528,13 @@ def procesar_cap(memoria, url_radar, img_bytes):
 
         archivos = res.json().get("files", {})
         if "smn_766.json" not in archivos:
-            print("⚠️ El archivo smn_766.json aún no existe en el Gist (ejecutá puente_smn.py en tu PC).")
+            print("⚠️ El archivo smn_766.json aún no existe en el Gist (ejecutá puente_smn.py en tu PC/Android).")
             return False
 
         contenido = archivos["smn_766.json"].get("content", "")
         data = json.loads(contenido)
         if "warnings" not in data:
-            print("⚠️ smn_766.json todavía no tiene datos cargados desde la PC.")
+            print("⚠️ smn_766.json todavía no tiene datos cargados.")
             return False
 
         updated = data.get("updated", "")
@@ -592,10 +608,11 @@ def procesar_cap(memoria, url_radar, img_bytes):
                     resumen_cartel = f"ALERTA NIVEL {nivel_txt.upper()} POR {nombre_ev} ({dia_legible} {franjas_resumen})."
 
                 ev_norm = normalizar_evento_clave(nombre_ev)
+                emis_key = re.sub(r'[^0-9]', '', updated)[:12]
                 clave_alerta = f"SMN766_{fecha_dia}_{ev_id}_L{ev_max}_{updated}"
-                clave_compartida = f"ALERTA_ACTIVA_{fecha_dia}_{clave_franjas}_{ev_norm}_{nivel_txt.upper()}"
+                clave_compartida = f"ALERTA_ACTIVA_{emis_key}_{fecha_dia}_{clave_franjas}_{ev_norm}_{nivel_txt.upper()}"
                 claves_turnos = [
-                    f"ALERTA_TURNO_{fecha_dia}_{t}_{ev_norm}_{nivel_txt.upper()}"
+                    f"ALERTA_TURNO_{emis_key}_{fecha_dia}_{t}_{ev_norm}_{nivel_txt.upper()}"
                     for t in turnos_activos
                 ]
 
@@ -624,11 +641,22 @@ def procesar_cap(memoria, url_radar, img_bytes):
 
         id_update = f"SAT_UPDATE_{hashlib.md5(updated.encode()).hexdigest()}"
         if id_update not in memoria:
+            estado_previo = obtener_estado_previo_smn(memoria)
             if hay_alerta and nivel_max_global in MAPA_NIVELES:
                 nivel_top = MAPA_NIVELES[nivel_max_global][0].upper()
                 actualizar_cartel(nivel_top, resumen_cartel)
+                actualizar_estado_smn("ALERTA", memoria)
             else:
+                if estado_previo == "ALERTA":
+                    msg_cese = (
+                        f"🟢 <b>CESE DE ALERTA</b> — El SMN actualizó su sistema a las {dt_emis[1]} hs.\n\n"
+                        f"Ya no hay alertas meteorológicas vigentes para <b>*Florencio Varela*</b>.\n\n"
+                        f"✅ <i>Condiciones normales / nivel verde.</i>\n\n"
+                        f"🔗 URL: {URL_SMN_AREA_PUBLICA}"
+                    )
+                    enviar_mensaje(msg_cese, tipo="alerta")
                 actualizar_cartel("VERDE", "Clima tranquilo. Sin alertas vigentes.")
+                actualizar_estado_smn("VERDE", memoria)
             guardar_memoria(id_update, memoria)
 
         return True
@@ -638,7 +666,7 @@ def procesar_cap(memoria, url_radar, img_bytes):
         return False
 
 def procesar_cap_rss(memoria, url_radar, img_bytes):
-    """Fuente de respaldo (RSS CAP 2026) que solo corre si el Gist de la PC no está disponible."""
+    """Fuente de respaldo (RSS CAP 2026) que solo corre si el Gist no está disponible."""
     try:
         headers_anticache = {
             "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -708,8 +736,9 @@ def procesar_cap_rss(memoria, url_radar, img_bytes):
 
             ev_norm = normalizar_evento_clave(nombre_ev)
             turno_ini = hora_a_turno(hora_ini)
-            clave_turno = f"ALERTA_TURNO_{fecha_ini_iso}_{turno_ini}_{ev_norm}_{nivel_txt.upper()}"
-            clave_compartida = f"ALERTA_ACTIVA_{fecha_ini_iso}_{hora_ini}_{hora_fin}_{ev_norm}_{nivel_txt.upper()}"
+            emis_key = f"{fecha_ini_iso.replace('-', '')}{hora_emis.replace(':', '')}"
+            clave_turno = f"ALERTA_TURNO_{emis_key}_{fecha_ini_iso}_{turno_ini}_{ev_norm}_{nivel_txt.upper()}"
+            clave_compartida = f"ALERTA_ACTIVA_{emis_key}_{fecha_ini_iso}_{hora_ini}_{hora_fin}_{ev_norm}_{nivel_txt.upper()}"
             guardar_memoria(f"CAPRSS_SI_{id_xml}", memoria)
 
             if clave_compartida in memoria or clave_turno in memoria:
