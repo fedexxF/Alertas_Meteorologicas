@@ -28,3 +28,4 @@ SAT_UPDATE_4bfb5006e00b94a9d94ac2b42aa86edd
 ACP_NO_2026_12_29_1708_cap_es.xml
 ACP_NO_2026_12_29_1900_cap_es.xml
 ACP_NO_2026_12_29_1922_cap_es.xml
+ACP_NO_2026_12_29_1925_cap_es.xml
